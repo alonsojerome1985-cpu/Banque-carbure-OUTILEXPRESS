@@ -1,0 +1,215 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<title>Banque Carbure PRO</title>
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<style>
+body { font-family: Arial; margin: 10px; background:#f4f4f4;}
+h2 { margin-top:25px; }
+input, select, button { width:100%; padding:12px; margin:6px 0; font-size:16px;}
+button { border:none; border-radius:6px; color:white;}
+.primary { background:#1565c0; }
+.success { background:#2e7d32; }
+.warning { background:#ef6c00; }
+.danger { background:#c62828; }
+.card { background:white; padding:12px; margin:10px 0; border-radius:8px;}
+.green { background:#e8f5e9; }
+.orange { background:#fff3e0; }
+.red { background:#ffebee; }
+.small { font-size:14px; color:#555; }
+</style>
+</head>
+<body>
+
+<h2>🏭 Client actif</h2>
+<select id="clientSelect"></select>
+<input id="newClient" placeholder="Nouveau client">
+<button class="primary" onclick="addClient()">Ajouter Client</button>
+
+<h2>➕ Ajouter Outil</h2>
+<input id="ref" placeholder="Référence">
+<input id="diam" type="number" placeholder="Ø brut mm">
+<input id="long" type="number" placeholder="Longueur exploitable mm">
+<input type="file" accept="image/*" capture="environment" id="photoInput">
+<button class="success" onclick="addTool()">Ajouter Outil</button>
+
+<h2>📤 Sauvegarde</h2>
+<button class="success" onclick="exportJSON()">Exporter Base Complète</button>
+<input type="file" id="importFile" style="display:none" onchange="importJSON(event)">
+<button class="primary" onclick="document.getElementById('importFile').click()">Importer Base</button>
+
+<h2>📊 Dashboard</h2>
+<div id="dashboard" class="card"></div>
+
+<h2>🔍 Recherche</h2>
+<input id="diamReq" type="number" placeholder="Ø requis mm">
+<input id="longReq" type="number" placeholder="Longueur requise mm">
+<input id="prix" type="number" placeholder="Prix estimatif €">
+<button class="primary" onclick="search()">Rechercher</button>
+
+<div id="results"></div>
+
+<script>
+const density = 0.0145;
+const carbCost = 85;
+const remiseMin = 0.05;
+const remiseMax = 0.30;
+const partMax = 0.40;
+const co2Factor = 40;
+
+let data = JSON.parse(localStorage.getItem("banqueCarbure")) || {
+    clients: [],
+    tools: []
+};
+
+function save(){
+    localStorage.setItem("banqueCarbure", JSON.stringify(data));
+}
+
+function refreshClients(){
+    clientSelect.innerHTML="";
+    data.clients.forEach(c=>{
+        let opt=document.createElement("option");
+        opt.value=c;
+        opt.textContent=c;
+        clientSelect.appendChild(opt);
+    });
+}
+
+function addClient(){
+    if(newClient.value){
+        data.clients.push(newClient.value);
+        save();
+        refreshClients();
+        newClient.value="";
+    }
+}
+
+function volume(d,l){ return Math.PI*Math.pow(d/2,2)*l; }
+
+function addTool(){
+    let reader = new FileReader();
+    let photoFile = photoInput.files[0];
+
+    reader.onload = function(e){
+        data.tools.push({
+            client: clientSelect.value,
+            ref: ref.value,
+            diam: parseFloat(diam.value),
+            long: parseFloat(long.value),
+            photo: e.target.result
+        });
+        save();
+        updateDashboard();
+        alert("Outil ajouté !");
+    };
+
+    if(photoFile){
+        reader.readAsDataURL(photoFile);
+    } else {
+        reader.onload({target:{result:null}});
+    }
+}
+
+function updateDashboard(){
+    let toolsClient = data.tools.filter(t=>t.client===clientSelect.value);
+    let totalMass=0;
+
+    toolsClient.forEach(t=>{
+        let vol=volume(t.diam,t.long);
+        totalMass+=vol*density;
+    });
+
+    let totalKg=totalMass/1000;
+    let value=totalKg*carbCost;
+    let co2=totalKg*co2Factor;
+
+    dashboard.innerHTML=`
+    Stock dormant : ${totalKg.toFixed(2)} kg<br>
+    Valeur matière : ${value.toFixed(2)} €<br>
+    CO₂ potentiel économisable : ${co2.toFixed(1)} kg
+    `;
+}
+
+function search(){
+    let dReq=parseFloat(diamReq.value);
+    let lReq=parseFloat(longReq.value);
+    let prixVente=parseFloat(prix.value);
+    if(!dReq||!lReq||!prixVente) return alert("Champs requis manquants.");
+
+    let volReq=volume(dReq,lReq);
+    let massReq=volReq*density;
+    let partMatiere=((massReq/1000)*carbCost)/prixVente;
+    if(partMatiere<0.02) partMatiere=0.02;
+    if(partMatiere>0.40) partMatiere=0.40;
+
+    let compatibles=data.tools.filter(t=>
+        t.client===clientSelect.value &&
+        t.diam>=dReq &&
+        t.long>=lReq
+    );
+
+    let resultsHTML="";
+    compatibles.map(t=>{
+        let volTool=volume(t.diam,t.long);
+        let taux=volReq/volTool;
+        if(taux>1) taux=1;
+
+        let indice=partMatiere*taux;
+        let remise=remiseMin+((indice/partMax)*(remiseMax-remiseMin));
+        if(remise>remiseMax) remise=remiseMax;
+
+        let gain=(massReq/1000)*carbCost*taux;
+        let co2=(massReq/1000)*co2Factor*taux;
+
+        let color="green";
+        if(taux<0.6) color="orange";
+        if(taux<0.4) color="red";
+
+        return {t, taux, remise, gain, co2, color};
+    })
+    .sort((a,b)=>b.taux-a.taux)
+    .forEach(r=>{
+        resultsHTML+=`
+        <div class="card ${r.color}">
+        <b>${r.t.ref}</b><br>
+        Ø ${r.t.diam} | L ${r.t.long}<br>
+        Taux : ${(r.taux*100).toFixed(1)} %<br>
+        Remise : ${(r.remise*100).toFixed(1)} %<br>
+        Gain matière : ${r.gain.toFixed(2)} €<br>
+        CO₂ évité : ${r.co2.toFixed(2)} kg
+        </div>`;
+    });
+
+    if(resultsHTML==="") resultsHTML="Aucune base compatible.";
+    results.innerHTML=resultsHTML;
+}
+
+function exportJSON(){
+    let blob=new Blob([JSON.stringify(data)],{type:"application/json"});
+    let link=document.createElement("a");
+    link.href=URL.createObjectURL(blob);
+    link.download="banque_carbure_complete.json";
+    link.click();
+}
+
+function importJSON(event){
+    let file=event.target.files[0];
+    let reader=new FileReader();
+    reader.onload=function(e){
+        data=JSON.parse(e.target.result);
+        save();
+        refreshClients();
+        updateDashboard();
+        alert("Base importée !");
+    };
+    reader.readAsText(file);
+}
+
+refreshClients();
+updateDashboard();
+</script>
+
+</body>
+</html>
